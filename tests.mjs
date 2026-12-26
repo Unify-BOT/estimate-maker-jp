@@ -1,0 +1,18 @@
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+import test from "node:test";
+import assert from "node:assert/strict";
+const html=readFileSync(new URL("index.html",import.meta.url),"utf8");
+const source=html.match(/<script id="estimate-core">([\s\S]*?)<\/script>/)[1];
+const Core=vm.runInNewContext(source+"\nCore;");
+const row=(over={})=>({name:"品目",qty:1,price:100,discount:0,rate:10,...over});
+const data=(items=[row()],over={})=>({version:1,number:"E-0001",title:"テスト",recipient:"見本株式会社",issuer:"見本事務所",recipientAddress:"",issuerAddress:"",notes:"",date:"2026-12-01",expiry:"2027-01-01",items,...over});
+test("複数税率・値引き",()=>{const r=Core.calculate(data([row({qty:3,price:100,discount:20}),row({qty:2,price:100,rate:8}),row({price:50,rate:0})]));assert.equal(r.subtotal,550n);assert.equal(r.discount,20n);assert.equal(r.net,530n);assert.equal(r.tax,44n);assert.equal(r.grand,574n)});
+test("税率別に端数切り捨て",()=>{const r=Core.calculate(data([row({price:5}),row({price:5}),row({price:12,rate:8})]));assert.equal(r.tax,1n);assert.equal(r.grand,23n)});
+test("有効な0円と全額値引き",()=>assert.equal(Core.calculate(data([row({price:0}),row({price:100,discount:100})])).grand,0n));
+for(const [name,items] of [["負の金額",[row({price:-1})]],["小数数量",[row({qty:1.2})]],["数量ゼロ",[row({qty:0})]],["無効税率",[row({rate:5})]],["過大値引き",[row({discount:101})]],["1兆円超",[row({qty:100000,price:1000000000})]],["最大行数超",Array(41).fill(row())],["単価超",[row({price:1000000001})]],["無限",[row({price:Infinity})]],["指数表記",[row({price:"1e3"})]]])test(name,()=>assert.throws(()=>Core.calculate(data(items))));
+test("日付順序",()=>assert.throws(()=>Core.calculate(data([row()],{expiry:"2026-11-01"}))));
+test("存在しない日付",()=>assert.throws(()=>Core.calculate(data([row()],{date:"2026-02-30"}))));
+test("スキーマと文字数",()=>{assert.throws(()=>Core.validate(data([row()],{version:2})));assert.throws(()=>Core.validate(data([row({name:"a".repeat(161)})])))});
+test("端数計算とJSON往復",()=>{const d=Core.calculate(data([row({price:999,rate:8})])).document;assert.equal(Core.calculate(JSON.parse(JSON.stringify(d))).grand,1078n)});
+test("CSVエスケープ・数式対策",()=>{for(const s of ["=1+1","+1","-1","@SUM(1)","  =X","\t=1","\r@x","\u0001=1"])assert.ok(Core.csvCell(s).startsWith("\"'"),s);assert.equal(Core.csvCell('a"b'),'"a""b"');assert.ok(Core.csv(data([row({name:"=1+1"})])).includes("\"'=1+1\""));assert.ok(Core.csv(data()).startsWith("\uFEFF"))});
