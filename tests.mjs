@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 const html=readFileSync(new URL("index.html",import.meta.url),"utf8");
 const source=html.match(/<script id="estimate-core">([\s\S]*?)<\/script>/)[1];
 const Core=vm.runInNewContext(source+"\nCore;");
+test("すべてのJavaScriptの構文",()=>{for(const m of html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g))new vm.Script(m[1])});
 const row=(over={})=>({name:"品目",qty:1,price:100,discount:0,rate:10,...over});
 const data=(items=[row()],over={})=>({version:1,number:"E-0001",title:"テスト",recipient:"見本株式会社",issuer:"見本事務所",recipientAddress:"",issuerAddress:"",notes:"",date:"2026-12-01",expiry:"2027-01-01",items,...over});
 test("複数税率・値引き",()=>{const r=Core.calculate(data([row({qty:3,price:100,discount:20}),row({qty:2,price:100,rate:8}),row({price:50,rate:0})]));assert.equal(r.subtotal,550n);assert.equal(r.discount,20n);assert.equal(r.net,530n);assert.equal(r.tax,44n);assert.equal(r.grand,574n)});
