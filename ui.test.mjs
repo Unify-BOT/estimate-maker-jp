@@ -15,7 +15,7 @@ async function until(fn,limit=6000){const stop=Date.now()+limit;while(Date.now()
 test("実Chromium: PC・390・320px、計算・明細・印刷", {timeout:90000},async()=>{
  const chrome=process.env.CHROME_BIN||["google-chrome","google-chrome-stable","chromium"].find(x=>spawnSync(x,["--version"],{stdio:"ignore"}).status===0);
  assert.ok(chrome,"Chrome/Chromiumが必要です（CIには事前導入済み）");
- const temp=await mkdtemp(join(tmpdir(),"tool-ui-"));let proc,ws,server;const requests=[],errors=[];
+ const temp=await mkdtemp(join(tmpdir(),"tool-ui-"));let proc,ws,server;const requests=[],errors=[],blocked=[];
  try{
   server=createServer(async(req,res)=>{try{const name=allowed[new URL(req.url,"http://localhost").pathname];if(!name){res.writeHead(404).end();return;}const b=await readFile(new URL(name,src));res.writeHead(200,{"Content-Type":mime[name],"Cache-Control":"no-store"}).end(b);}catch{res.writeHead(500).end();}});
   server.listen(0,"127.0.0.1");await once(server,"listening");const origin="http://127.0.0.1:"+server.address().port;
@@ -33,6 +33,15 @@ test("実Chromium: PC・390・320px、計算・明細・印刷", {timeout:90000}
   const cdp=(method,params={})=>new Promise((resolve,reject)=>{const n=++id,timer=setTimeout(()=>{calls.delete(n);reject(new Error("CDP応答なし："+method));},8000);calls.set(n,{resolve,reject,timer});ws.send(JSON.stringify({id:n,method,params}));});
   const run=async expression=>{const r=await cdp("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw new Error("画面試験スクリプト例外");return r.result.value;};
   await cdp("Page.enable");await cdp("Runtime.enable");await cdp("Network.enable");
+  // PDFの印刷内部処理（data: 等）とネットワーク送信は別。HTTP(S)はテストのローカル起点だけ許可。
+  const local=u=>u.startsWith(origin+"/"),web=u=>/^https?:/i.test(u);
+  ws.addEventListener("message",e=>{const m=JSON.parse(e.data);if(m.method==="Fetch.requestPaused"){
+    const {requestId,request}=m.params,allow=local(request.url);
+    if(!allow){const u=new URL(request.url);blocked.push(u.origin);}
+    cdp(allow?"Fetch.continueRequest":"Fetch.failRequest",allow?{requestId}:{requestId,errorReason:"BlockedByClient"}).catch(()=>{errors.push("通信制御コマンド失敗");});
+  }});
+  await cdp("Fetch.enable",{patterns:[{urlPattern:"http://*"},{urlPattern:"https://*"}]});
+
   // 架空サンプルを読み込む確認ダイアログだけをテスト内で承認。
   let unexpectedDialog=false;
   ws.addEventListener("message",e=>{const m=JSON.parse(e.data);if(m.method==="Page.javascriptDialogOpening"){const ok=m.params.type==="confirm"&&m.params.message==="現在の入力を架空の入力例に置き換えますか？";if(!ok)unexpectedDialog=true;cdp("Page.handleJavaScriptDialog",{accept:ok}).catch(()=>{});}});
@@ -62,6 +71,11 @@ test("実Chromium: PC・390・320px、計算・明細・印刷", {timeout:90000}
     }
   }
   assert.equal(errors.length,0,"画面のJavaScript例外");
-  assert.ok(requests.every(u=>u.startsWith(origin+"/")||u.startsWith("blob:")||u==="about:blank"),"外部URLへのリクエストが発生しました");
+  assert.deepEqual([...new Set(blocked)],[],"外部HTTP(S)への通信試行を遮断しました");
+  const internal=u=>u==="about:blank"||u.startsWith("data:")||u.startsWith("blob:"+origin+"/")||u.startsWith("chrome://print/")||u.startsWith("chrome-untrusted://print/");
+  const category=u=>local(u)?"local":(web(u)?new URL(u).origin:(/^(?:chrome|chrome-untrusted):/i.test(u)?new URL(u).protocol+"//"+new URL(u).host:new URL(u).protocol));
+  console.log("ネットワーク試験（本文なし）:", [...new Set(requests.map(category))].join(", "));
+  const unexpected=requests.filter(u=>!local(u)&&!internal(u));
+  assert.deepEqual(unexpected.map(category),[],"予期しないリクエスト方式を検出しました");
  }finally{if(ws)ws.close();if(proc&&!proc.killed){proc.kill();await Promise.race([once(proc,"exit").catch(()=>{}),delay(2000)]);}if(server)await new Promise(r=>server.close(r));await rm(temp,{recursive:true,force:true}).catch(()=>{});}
 });
